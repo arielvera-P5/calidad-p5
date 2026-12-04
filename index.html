@@ -1346,7 +1346,9 @@ function heRegDet(){
     const t = R.tipo === 'EC' ? d.ec : R.tipo === 'UNIMETAB' ? d.uni : d.rp; tabla = R.tipo === 'EC' ? 'ec' : R.tipo === 'UNIMETAB' ? 'uni' : 'rp';
     const p = R.tipo === 'EC' ? x.ec : R.tipo === 'UNIMETAB' ? x.uni : x.rp;
     if (!p) { box.innerHTML += '<div class="err">'+esc(R.cmc)+' no aparece en esa tabla del Sheet.</div>'; return; }
-    cursos = heAvanceAux(t, p).map(a => ({ c:a.c, label:a.curso, actual:a.raw, a }));
+    // Los cursos completos ya no se ofrecen; el avance solo crece con los pasos de entrenamiento (M)
+    cursos = heAvanceAux(t, p).filter(a => !a.hecho).map(a => ({ c:a.c, label:a.curso, actual:a.raw, a }));
+    if (!cursos.length) { box.innerHTML += '<p class="sub">'+esc(R.cmc)+' ya completó todos los cursos de este tipo.</p>'; return; }
   } else {
     cursos = heColsTipo(R.tipo).filter(c => !c.formula).map(c => ({ c:c.c, label:(R.tipo==='GRADUADOS'||R.tipo==='HUBBARD'?c.curso+' · ':'')+c.label, actual:heValMain(x.pm, c), col:c }));
   }
@@ -1354,15 +1356,12 @@ function heRegDet(){
   if (!cursos.some(c => String(c.c) === String(R.curso))) R.curso = String((cursos.find(c => c.a && !c.a.hecho) || cursos[0]).c);
   const cu = cursos.find(c => String(c.c) === String(R.curso));
   let ctrl = '', ayuda = '';
-  if (tabla === 'ec') {
+  const U = tabla === 'ec' ? 'pasos' : tabla === 'uni' ? 'lecciones' : 'secciones';
+  const actualTxt = a => a.raw ? (heN(a.raw) === '1/2' ? 'cursando (1/2)' : 'va '+a.num+(a.total?' de '+a.total:'')+' '+U) : 'pendiente';
+  if (tabla !== 'main') {
     const a = cu.a;
-    ctrl = '<div class="campo"><label>Avance</label><select id="pr-modo"><option value="pasos">Pasos avanzados</option><option value="1/2">Cursando (1/2)</option><option value="x">Culminada (x)</option><option value="">Vaciar</option></select></div>'+
-           '<div class="campo" id="pr-pc"><label>Pasos'+(a.total?' (de '+a.total+')':'')+'</label><input type="number" min="0" step="1" id="pr-v" value="'+(a.hecho?(a.total||''):(a.num||''))+'"'+(a.total?' max="'+a.total+'"':'')+'></div>';
-    ayuda = 'Actual: '+(a.raw ? (a.hecho ? 'Culminada (x)' : heN(a.raw)==='1/2' ? 'Cursando (1/2)' : 'va '+a.num+(a.total?'/'+a.total:'')+' pasos') : 'pendiente')+'.'+(a.total?'':' Esta educación no tiene total de pasos en el Sheet.');
-  } else if (tabla === 'uni' || tabla === 'rp') {
-    const a = cu.a, u = tabla === 'uni' ? 'lecciones' : 'secciones';
-    ctrl = '<div class="campo"><label>'+(tabla==='uni'?'Lecciones':'Secciones')+' avanzadas'+(a.total?' (máx. '+a.total+')':'')+'</label><input type="number" min="0" step="1" id="pr-v" value="'+esc(a.raw)+'"'+(a.total?' max="'+a.total+'"':'')+'></div>';
-    ayuda = 'Actual: va '+a.num+(a.total?'/'+a.total:'')+' '+u+'.';
+    ctrl = '<div class="campo"><label>Avance actual</label><input type="text" disabled value="'+esc(actualTxt(a))+'"></div>';
+    ayuda = 'El avance no se edita aquí: se suma con los pasos de entrenamiento (M) que registres. Para corregirlo, hazlo en el Sheet y sincroniza.'+(a.total?'':' Este curso no tiene total en el Sheet.');
   } else {
     const c = cu.col;
     ctrl = c.opciones.length
@@ -1374,41 +1373,44 @@ function heRegDet(){
       '<div class="campo ancho"><label>Curso</label><select id="pr-cu">'+cursos.map(c => '<option value="'+c.c+'"'+(String(c.c)===String(R.curso)?' selected':'')+'>'+esc(c.label)+(c.a ? ' — '+(c.a.hecho?'✓ completo':c.a.cursando?'va '+c.a.num+(c.a.total?'/'+c.a.total:''):'pendiente') : (c.actual?' — '+c.actual:''))+'</option>').join('')+'</select></div>'+
       ctrl+
     '</div><p class="sub" id="pr-ayuda">'+esc(ayuda)+'</p>'+
-    '<div class="he-suma"><b>Sumar a la semana actual</b> <span class="sub">(N = L + M se calcula solo)</span><div class="grid-form">'+
+    '<div class="he-suma"><b>Sumar a la semana actual</b> <span class="sub">(N = L + M se calcula solo'+(tabla!=='main'?'; M también avanza el curso':'')+')</span><div class="grid-form">'+
       '<div class="campo"><label>L · Corrección, completación o capacitación</label><input type="number" min="0" step="1" id="pr-l" value="0"></div>'+
-      '<div class="campo"><label>M · Pasos de entrenamiento</label><input type="number" min="0" step="1" id="pr-m" value="0"></div>'+
-    '</div></div>'+
+      '<div class="campo"><label>M · Pasos de entrenamiento</label><input type="number" min="0" step="1" id="pr-m" value="0"'+(tabla!=='main'&&cu.a.total?' max="'+(cu.a.total-cu.a.num)+'"':'')+'></div>'+
+    '</div><p class="sub" id="pr-res"></p></div>'+
     '<div class="acciones"><button class="btn" id="pr-ok">Guardar avance</button></div>';
   $('#pr-cu').onchange = e => { R.curso = e.target.value; heRegDet(); };
-  const modo = $('#pr-modo');
+  const pasosM = () => Math.max(0, Math.floor(Number($('#pr-m').value) || 0));
+  // Valor que quedará en el curso: avance actual + M (al llegar al total queda completo)
   const valorNuevo = () => {
-    if (tabla === 'ec') { const m = modo.value; return m === 'pasos' ? $('#pr-v').value.trim() : m; }
-    return $('#pr-v').value.trim();
+    if (tabla === 'main') return $('#pr-v').value.trim();
+    const a = cu.a, m = pasosM();
+    if (!m) return a.raw;
+    const n = a.num + m;
+    if (tabla === 'ec' && a.total && n >= a.total) return 'x';
+    return String(a.total ? Math.min(n, a.total) : n);
   };
-  // Sugerencia de cuánto sumar: avance → M; culminar o corregir → 1 en L
   const sugerir = () => {
-    let l = 0, m = 0;
-    const v = valorNuevo();
-    if (tabla === 'main') { if (/^(culminado|si)$/.test(heN(v)) && heN(v) !== heN(cu.actual)) l = 1; }
-    else {
-      const a = cu.a, prev = a.hecho ? (a.total || 0) : a.num;
-      let n = heN(v) === 'x' ? (a.total || prev) : heN(v) === '1/2' || v === '' ? prev : Number(v) || 0;
-      m = Math.max(0, n - prev);
-      const completa = heN(v) === 'x' || (a.total && Number(v) >= a.total);
-      if (completa && !a.hecho) l = 1;
+    if (tabla === 'main') {
+      const v = valorNuevo();
+      $('#pr-l').value = /^(culminado|si)$/.test(heN(v)) && heN(v) !== heN(cu.actual) ? 1 : 0;
+      return;
     }
-    $('#pr-l').value = l; $('#pr-m').value = m;
+    const a = cu.a, m = pasosM(), n = a.num + m;
+    const completa = a.total && n >= a.total;
+    $('#pr-l').value = completa ? 1 : 0;
+    $('#pr-res').textContent = !m ? '' : completa ? 'Con esto completa '+cu.label+' ('+a.total+' de '+a.total+' '+U+'); se suma 1 en L.'
+      : 'Al guardar quedará en '+n+(a.total?' de '+a.total:'')+' '+U+'.';
   };
-  if (modo) {
-    const a = cu.a; modo.value = a.hecho ? 'x' : heN(a.raw) === '1/2' ? '1/2' : 'pasos';
-    const vis = () => { $('#pr-pc').style.display = modo.value === 'pasos' ? '' : 'none'; sugerir(); };
-    modo.onchange = vis; vis();
-  }
   $('#pr-v') && ($('#pr-v').oninput = $('#pr-v').onchange = sugerir);
+  $('#pr-m').oninput = $('#pr-m').onchange = sugerir;
   sugerir();
   $('#pr-ok').onclick = () => {
     const v = valorNuevo();
-    if (cu.a && cu.a.total && /^\d+$/.test(v) && Number(v) > cu.a.total) return toast('Máximo '+cu.a.total);
+    if (tabla !== 'main') {
+      const a = cu.a, m = pasosM();
+      if (!m && !(Number($('#pr-l').value) > 0)) return toast('Escribe los pasos de entrenamiento (M)');
+      if (a.total && a.num + m > a.total) return toast('Solo le faltan '+(a.total - a.num)+' '+U+' para completar el curso');
+    }
     heAccion('saveProgress', [{ nombre:R.cmc, tabla, c:cu.c, valor:v, prev:cu.actual, sumaL:$('#pr-l').value, sumaM:$('#pr-m').value }], 'Avance guardado', $('#pr-ok'));
   };
 }
