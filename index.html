@@ -1134,11 +1134,12 @@ function heMarcarSync(msg){
   e.classList.toggle('he-err', !!msg);
 }
 // Llama a un endpoint que devuelve todo actualizado
-async function heAccion(fn, args, okMsg, btn){
+async function heAccion(fn, args, okMsg, btn, alOk){
   if (btn) { btn.disabled = true; btn._t = btn.textContent; btn.textContent = 'Guardando…'; }
   try {
     const d = await api(fn, ...args);
     heEstado().dirty = {};
+    if (alOk) alOk();
     cerrarModal(); heAplicar(d); if (okMsg) toast(okMsg);
     return true;
   } catch(e){
@@ -1326,6 +1327,8 @@ function heReg(){
   $('#pr-t').onchange = e => { R.tipo = e.target.value; R.curso = ''; heRegDet(); };
   heRegDet();
 }
+// Después de guardar, el formulario vuelve a quedar en blanco
+function heRegLimpiar(){ heEstado().reg = { cmc:'', tipo:'', curso:'' }; }
 function heRegDet(){
   const H = heEstado(), d = H.data, R = H.reg, box = $('#pr-det');
   if (!R.cmc || !R.tipo) { box.innerHTML = '<p class="sub">Elige el CMC y el tipo de curso.</p>'; return; }
@@ -1335,13 +1338,18 @@ function heRegDet(){
   if (R.tipo === 'OTRO') {
     box.innerHTML += '<div class="grid-form">'+
       '<div class="campo ancho"><label>Descripción <span class="req">*</span></label><input type="text" id="pr-desc" placeholder="Ej. Mastermind, MetabolismoTV, Hat de Quality Manager"></div>'+
-      '<div class="campo"><label>Pasos</label><input type="number" min="0" step="1" id="pr-pasos" value="1"></div>'+
-      '<div class="campo"><label>Sumar en</label><select id="pr-col"><option value="M">M · Pasos de entrenamiento</option><option value="L">L · Corrección / capacitación</option></select></div>'+
-    '</div><p class="sub">Se guarda en la hoja Progreso_Otro (no en R:AT) y se suma a la semana actual; N (Total) se calcula solo.</p>'+
+    '</div>'+
+    '<div class="he-suma"><b>Sumar a la semana actual</b> <span class="sub">(N = L + M se calcula solo)</span><div class="grid-form">'+
+      '<div class="campo"><label>L · Corrección, completación o capacitación</label><input type="number" min="0" step="1" id="pr-l" value="0"></div>'+
+      '<div class="campo"><label>M · Pasos de entrenamiento</label><input type="number" min="0" step="1" id="pr-m" value="0"></div>'+
+    '</div></div><p class="sub">Se guarda en la hoja Progreso_Otro (no en R:AT) y se suma a la semana actual.</p>'+
     '<div class="acciones"><button class="btn" id="pr-ok">Guardar</button></div>';
     $('#pr-ok').onclick = () => {
       const desc = $('#pr-desc').value.trim(); if (!desc) return toast('Escribe la descripción');
-      heAccion('saveOther', [{ nombre:R.cmc, descripcion:desc, pasos:$('#pr-pasos').value, columna:$('#pr-col').value }], 'Guardado', $('#pr-ok'));
+      const l = Number($('#pr-l').value) || 0, m = Number($('#pr-m').value) || 0;
+      if (l < 0 || m < 0) return toast('L y M deben ser números positivos');
+      if (!l && !m) return toast('Escribe cuánto sumar en L o en M');
+      heAccion('saveOther', [{ nombre:R.cmc, descripcion:desc, sumaL:l, sumaM:m }], 'Guardado', $('#pr-ok'), heRegLimpiar);
     };
     return;
   }
@@ -1414,7 +1422,7 @@ function heRegDet(){
       if (!m && !(Number($('#pr-l').value) > 0)) return toast('Escribe los pasos de entrenamiento (M)');
       if (a.total && a.num + m > a.total) return toast('Solo le faltan '+(a.total - a.num)+' '+U+' para completar el curso');
     }
-    heAccion('saveProgress', [{ nombre:R.cmc, tabla, c:cu.c, valor:v, prev:cu.actual, sumaL:$('#pr-l').value, sumaM:$('#pr-m').value }], 'Avance guardado', $('#pr-ok'));
+    heAccion('saveProgress', [{ nombre:R.cmc, tabla, c:cu.c, valor:v, prev:cu.actual, sumaL:$('#pr-l').value, sumaM:$('#pr-m').value }], 'Avance guardado', $('#pr-ok'), heRegLimpiar);
   };
 }
 
@@ -1754,8 +1762,11 @@ function abrirForm(k, rec){
     return campoHtml(col, val);
   }).join('') + '</form>' + (nuevo ? '<p class="sub" style="margin:4px 0 0">Las columnas automáticas (ID, semana, alertas, totales, minutos escuchados) se calculan en el Sheet al guardar.</p>' : '');
   const titulo = nuevo ? 'Nuevo · '+m.titulo : (m.columnas[0].auto && rec.d[0] ? rec.d[0]+' · ' : '') + m.titulo + ' (fila '+rec.f+')';
-  modal(titulo, html, '<button class="btn sec" onclick="cerrarModal()">Cancelar</button><button class="btn" id="b-guardar">'+(nuevo?'Guardar registro':'Guardar cambios')+'</button>');
+  const conCorreo = !nuevo && (k === 'llamadas' || k === 'cc_monitoreo');
+  modal(titulo, html, (conCorreo ? '<button class="btn sec" id="b-correo" style="margin-right:auto">✉ Transformar para correo</button>' : '')+
+    '<button class="btn sec" onclick="cerrarModal()">Cancelar</button><button class="btn" id="b-guardar">'+(nuevo?'Guardar registro':'Guardar cambios')+'</button>');
   $('#b-guardar').onclick = () => guardar(k, rec);
+  if (conCorreo) $('#b-correo').onclick = () => correoLlamada(k, rec);
   aplicarDependencias(m);
   prepararTiempos(m);
   prepararGrupo(m);
@@ -1816,6 +1827,50 @@ function prepararTiempos(m){
     el.addEventListener('input', act);
   });
   act();
+}
+
+/* ---------- Registro de llamada → correo profesional (OpenAI) ---------- */
+async function correoLlamada(k, rec){
+  const m = S.meta[k];
+  // Toma lo que está en la ventana (incluye cambios aún no guardados)
+  const val = c => { const el = $('#f-reg [name="c'+c+'"]'); return el ? (el.disabled ? '' : el.value.trim()) : String(rec.v[c-1] == null ? '' : rec.v[c-1]).trim(); };
+  const fecha = val(1);
+  const desde = val(4), dur = val(5);
+  const a = parseMMSS(desde), b = parseMMSS(dur);
+  const d = {
+    cmc: val(2), grupo: val(3), fecha: /^\d{4}-\d{2}-\d{2}$/.test(fecha) ? fmt(fecha) : fecha,
+    desde: desde, duracion: dur,
+    escuchado: !isNaN(a) && !isNaN(b) && desde && dur && b >= a ? fmtMMSS(b - a) : escuchadoTxt(m, rec),
+    telefono: val(7), positivos: val(8), mejora: val(9), correccion: val(10),
+    supervisor: val(11), inmediata: val(12), justificacion: val(13),
+  };
+  const btn = $('#b-correo'); btn.disabled = true; btn.textContent = 'Redactando…';
+  let r;
+  try { r = await api('correoLlamadaIA', d); }
+  catch(e){ btn.disabled = false; btn.textContent = '✉ Transformar para correo'; return errModal(e.message); }
+  modal('Correo · ' + d.cmc,
+    '<div class="campo ancho"><label>Asunto</label><input type="text" id="cl-asunto" value="'+esc(r.asunto)+'"></div>'+
+    '<div class="campo ancho" style="margin-top:10px"><label>Correo (puedes editarlo antes de copiar)</label><textarea id="cl-txt" rows="22" style="width:100%;font-family:inherit;line-height:1.5">'+esc(r.texto)+'</textarea></div>'+
+    '<p class="sub" style="margin:6px 0 0">Redactado con IA ('+esc(r.modelo)+'). Revísalo antes de enviarlo. El teléfono y los datos de la llamada se copian tal cual del registro; no se envían a OpenAI.</p>',
+    '<button class="btn sec" id="cl-volver" style="margin-right:auto">← Volver al registro</button>'+
+    '<button class="btn sec" id="cl-otra">↻ Otra versión</button>'+
+    '<button class="btn sec" id="cl-mail">Abrir en correo</button>'+
+    '<button class="btn" id="cl-copiar">Copiar</button>');
+  $('#cl-volver').onclick = () => abrirForm(k, rec);
+  $('#cl-otra').onclick = async () => {
+    const o = $('#cl-otra'); o.disabled = true; o.textContent = 'Redactando…';
+    try { const x = await api('correoLlamadaIA', d); $('#cl-txt').value = x.texto; toast('Nueva versión lista'); }
+    catch(e){ errModal(e.message); }
+    finally { o.disabled = false; o.textContent = '↻ Otra versión'; }
+  };
+  $('#cl-copiar').onclick = async () => {
+    const t = $('#cl-txt');
+    try { await navigator.clipboard.writeText(t.value); } catch(e){ t.select(); document.execCommand('copy'); }
+    toast('Correo copiado');
+  };
+  $('#cl-mail').onclick = () => {
+    location.href = 'mailto:?subject=' + encodeURIComponent($('#cl-asunto').value) + '&body=' + encodeURIComponent($('#cl-txt').value);
+  };
 }
 
 async function guardar(k, rec){
