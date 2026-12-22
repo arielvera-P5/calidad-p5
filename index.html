@@ -35,6 +35,12 @@
   input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(14,138,126,.15)}
   textarea{min-height:84px;resize:vertical}
   .campo{margin-bottom:14px}
+  .opc{display:flex;flex-wrap:wrap;gap:8px 18px;padding:4px 0}
+  .opc label{display:inline-flex;align-items:center;gap:7px;margin:0;font-size:14px;font-weight:400;color:var(--tx);cursor:pointer}
+  .opc input{width:auto;margin:0;accent-color:var(--acc)}
+  .co-sec{grid-column:1/-1;margin:10px 0 10px;padding-top:12px;border-top:1px solid var(--bd);font-size:13px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.04em}
+  .co-sec:first-child{border-top:0;padding-top:0;margin-top:0}
+  .co-info{font-size:12px;color:var(--tx2);margin-top:4px}
   .req{color:var(--bad)}
   .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 16px;border:0;border-radius:8px;background:var(--acc);color:#fff;font-weight:600;cursor:pointer;white-space:nowrap}
   .btn:hover{background:var(--acc2)} .btn:disabled{opacity:.6;cursor:default}
@@ -360,7 +366,7 @@ async function entrarSucursal(suc, yaLeido){
     try { r = await api('getInicio'); }
     catch(e){ S.suc = antes; toast(e.message); $('.suc-btns').querySelectorAll('.suc-btn').forEach(b => b.disabled = false); return; }
   }
-  if (antes !== suc) { S.rep = null; S.repS = null; S.data = {}; S.filtros = {}; S.semana = null; S.grad = null; if (S.he && S.he.timer) clearInterval(S.he.timer); S.he = null; }
+  if (antes !== suc) { S.corr = null; S.cf = null; S.rep = null; S.repS = null; S.data = {}; S.filtros = {}; S.semana = null; S.grad = null; if (S.he && S.he.timer) clearInterval(S.he.timer); S.he = null; }
   S.meta = r.meta; S.listas = r.listas; S.grupos = r.grupos || {}; S.sucInfo = r.sucursal; S.sucursales = r.sucursales || S.sucursales;
   storeSuc.set(suc);
   const titulo = 'Quality - ' + S.sucInfo.nombre;
@@ -1684,10 +1690,17 @@ function abrirForm(k, rec){
   }).join('') + '</form>' + (nuevo ? '<p class="sub" style="margin:4px 0 0">Las columnas automáticas (ID, semana, alertas, totales, minutos escuchados) se calculan en el Sheet al guardar.</p>' : '');
   const titulo = nuevo ? 'Nuevo · '+m.titulo : (m.columnas[0].auto && rec.d[0] ? rec.d[0]+' · ' : '') + m.titulo + ' (fila '+rec.f+')';
   const conCorreo = !nuevo && k === 'llamadas';
-  modal(titulo, html, (conCorreo ? '<button class="btn sec" id="b-correo" style="margin-right:auto">✉ Transformar para correo</button>' : '')+
+  const idReg = conCorreo ? String(rec.v[(S.meta[k].columnas.find(c => c.id) || {c:0}).c - 1] || '').trim() : '';
+  modal(titulo, html, (conCorreo ? '<button class="btn sec" id="b-correo" style="margin-right:auto">✉ Transformar para correo</button>'+(idReg ? '<button class="btn sec" id="b-corr">Crear corrección</button>' : '') : '')+
     '<button class="btn sec" onclick="cerrarModal()">Cancelar</button><button class="btn" id="b-guardar">'+(nuevo?'Guardar registro':'Guardar cambios')+'</button>');
   $('#b-guardar').onclick = () => guardar(k, rec);
   if (conCorreo) $('#b-correo').onclick = () => correoLlamada(k, rec);
+  if ($('#b-corr')) $('#b-corr').onclick = async () => {
+    cerrarModal(); S.tab = 'correccion';
+    $('#tabs').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === 'correccion'));
+    await vistaCorreccion(true);
+    if (S.tab === 'correccion') formCorreccion(null, idReg);
+  };
   aplicarDependencias(m);
   prepararTiempos(m);
   prepararGrupo(m);
@@ -1927,10 +1940,160 @@ function formGrad(r){
 }
 
 /* ======================== Usuarios (admin) ======================== */
-/* ======================== Corrección (pendiente de definir) ======================== */
-function vistaCorreccion(){
-  $('#vista').innerHTML = '<div class="vh"><div><h1>Corrección</h1><p class="sub">'+esc(nombreSuc())+'</p></div></div>'+
-    '<div class="tabla-wrap" style="min-height:0"><div class="vacio">Esta pestaña está reservada. Su contenido se definirá más adelante.</div></div>';
+/* ======================== Corrección (coaching asociado a una llamada) ======================== */
+const CO_ESTILOS = ['Drills', 'Role play', 'Repaso de referencia', 'Consultar cómo se puede mejorar'];
+const CO_PROTOCOLOS = ['Lineamiento de Servicio al cliente', 'Calendario directrices y definiciones', 'Consulta Ideal', 'Cómo contestar una llamada', 'Información de suplemento'];
+async function vistaCorreccion(recargar){
+  if (!S.corr || recargar || S.corr.suc !== S.suc){
+    cargando();
+    try { S.corr = await api('getCorrecciones'); S.corr.suc = S.suc; } catch(e){ return errVista(e); }
+    if (S.tab !== 'correccion') return;
+  }
+  const c = S.corr, f = S.cf || (S.cf = {q:'', cmc:'', est:''});
+  const cmcs = [...new Set(c.filas.map(x => x.cmc).filter(Boolean))].sort((a,b) => a.localeCompare(b));
+  $('#vista').innerHTML =
+    '<div class="vh"><div><h1>Corrección</h1><p class="sub">'+esc(nombreSuc())+' · coaching asociado a un registro de llamada (por su ID). Haz clic en una corrección para verla o completarla.</p></div>'+
+    '<div class="acciones"><button class="btn sec" id="co-rec">↻ Actualizar</button><button class="btn" id="co-nuevo">+ Nueva corrección</button></div></div>'+
+    '<div class="filtros"><input type="search" id="co-q" placeholder="Buscar ID, CMC, texto…" value="'+esc(f.q)+'">'+
+    '<select id="co-cmc"><option value="">Todos los CMC</option>'+cmcs.map(x => '<option'+(x===f.cmc?' selected':'')+'>'+esc(x)+'</option>').join('')+'</select>'+
+    '<select id="co-est">'+[['','Todos'],['pend','Sin resultado aún'],['Sí','Objetivo cumplido'],['Parcialmente','Parcialmente'],['No','No cumplido']].map(o => '<option value="'+o[0]+'"'+(o[0]===f.est?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></div>'+
+    '<div class="tabla-wrap"><table><thead><tr><th>ID</th><th>Llamada</th><th>CMC</th><th>Fecha coaching</th><th>Evaluador</th><th>Encargado</th><th>Seguimiento</th><th>¿Se cumplió?</th></tr></thead><tbody id="co-tb"></tbody></table></div>';
+  const pintar = () => {
+    const q = f.q.trim().toLowerCase();
+    const fs = c.filas.filter(x => (!f.cmc || x.cmc === f.cmc) && (!f.est || (f.est === 'pend' ? !x.cumplio : x.cumplio === f.est)) &&
+      (!q || Object.values(x).join(' ').toLowerCase().indexOf(q) >= 0));
+    $('#co-tb').innerHTML = fs.length ? fs.map(x => '<tr class="clic" data-f="'+x.f+'"><td><b>'+esc(x.id)+'</b></td><td>'+esc(x.llamada)+'</td><td>'+esc(x.cmc)+'</td>'+
+      '<td>'+esc(fmt(x.fCoaching))+'</td><td>'+esc(x.evaluador)+'</td><td>'+esc(x.encargado||'—')+'</td>'+
+      '<td>'+esc(/^\d{4}-/.test(x.seguimiento) ? fmt(x.seguimiento) : (x.seguimiento||'—'))+'</td>'+
+      '<td>'+(x.cumplio ? '<span class="badge '+(x.cumplio==='Sí'?'b-ok':x.cumplio==='No'?'b-bad':'b-warn')+'">'+esc(x.cumplio)+'</span>' : '<span class="badge">Pendiente</span>')+'</td></tr>').join('')
+      : '<tr><td colspan="8"><div class="vacio">'+(c.filas.length ? 'No hay correcciones con estos filtros.' : 'Todavía no hay correcciones en esta sucursal.')+'</div></td></tr>';
+    $('#co-tb').querySelectorAll('tr[data-f]').forEach(tr => tr.onclick = () => formCorreccion(c.filas.find(x => String(x.f) === tr.dataset.f)));
+  };
+  $('#co-q').oninput = e => { f.q = e.target.value; pintar(); };
+  $('#co-cmc').onchange = e => { f.cmc = e.target.value; pintar(); };
+  $('#co-est').onchange = e => { f.est = e.target.value; pintar(); };
+  $('#co-rec').onclick = () => vistaCorreccion(true);
+  $('#co-nuevo').onclick = () => formCorreccion(null);
+  pintar();
+}
+
+function formCorreccion(x, idLlamada){
+  const c = S.corr, nuevo = !x;
+  x = x || { llamada: idLlamada || '', evaluador: S.user.nombre, fCoaching: hoyIso(), fEvento: hoyIso(), cuando: hoyIso() };
+  const ops = (lista, guardado, nombre) => {
+    const vals = String(guardado||'').split(';').map(v => v.trim()).filter(Boolean);
+    const otros = vals.filter(v => !lista.includes(v)).map(v => v.replace(/^Otro:\s*/i, '')).join('; ');
+    return '<div class="opc">'+lista.map(o => '<label><input type="checkbox" name="'+nombre+'" value="'+esc(o)+'"'+(vals.includes(o)?' checked':'')+'> '+esc(o)+'</label>').join('')+
+      '<label><input type="checkbox" name="'+nombre+'" value="__otro"'+(otros?' checked':'')+'> Otro</label></div>'+
+      '<input type="text" id="'+nombre+'-otro" placeholder="Escribe cuál" value="'+esc(otros)+'"'+(otros?'':' hidden')+' style="margin-top:6px">';
+  };
+  const radios = (nombre, lista, sel) => '<div class="opc">'+lista.map(o => '<label><input type="radio" name="'+nombre+'" value="'+esc(o)+'"'+(o===sel?' checked':'')+'> '+esc(o)+'</label>').join('')+'</div>';
+  const usu = (id, sel) => '<select id="'+id+'"><option value="">Elige…</option>'+[...new Set(c.usuarios.concat(sel ? [sel] : []))].map(u => '<option'+(u===sel?' selected':'')+'>'+esc(u)+'</option>').join('')+'</select>';
+  const segFecha = /^\d{4}-\d{2}-\d{2}$/.test(x.seguimiento||'') ? x.seguimiento : '';
+  const segModo = segFecha ? 'Sí aplica' : (x.seguimiento === 'No aplica' ? 'No aplica' : '');
+  const lbl = ll => ll.id + ' · ' + fmt(ll.fecha) + ' · ' + ll.cmc + (ll.grupo ? ' (' + ll.grupo + ')' : '');
+  modal((nuevo ? 'Nueva corrección' : 'Corrección ' + x.id) + ' · ' + nombreSuc(),
+    '<div class="grid-form">'+
+      '<div class="co-sec">Datos principales</div>'+
+      '<div class="campo"><label>ID de la llamada <span class="req">*</span></label><input type="text" id="co-ll" list="co-ll-lista" placeholder="Escribe o elige, ej. '+esc((c.llamadas[0]||{id:'P5-0001'}).id)+'" value="'+esc(x.llamada||'')+'"'+(nuevo?'':' readonly')+' autocomplete="off">'+
+        '<datalist id="co-ll-lista">'+c.llamadas.map(ll => '<option value="'+esc(ll.id)+'">'+esc(lbl(ll))+'</option>').join('')+'</datalist><div class="co-info" id="co-ll-info"></div></div>'+
+      '<div class="campo"><label>Nombre del CMC</label><input type="text" id="co-cmc-n" readonly value="'+esc(x.cmc||'')+'" placeholder="Sale del ID de la llamada"></div>'+
+      '<div class="campo"><label>Nombre del Evaluador / Trainer</label><input type="text" readonly value="'+esc(x.evaluador||S.user.nombre)+'"></div>'+
+      '<div class="campo"><label>Fecha del coaching <span class="req">*</span></label><input type="date" id="co-fc" value="'+esc(x.fCoaching||'')+'"></div>'+
+      '<div class="campo"><label>Fecha del evento a evaluar</label><input type="date" id="co-fe" value="'+esc(x.fEvento||'')+'"></div>'+
+
+      '<div class="co-sec">Resumen del perfil del consultor</div>'+
+      '<div class="campo ancho"><label>Descripción breve de su historial en Quality (últimos 2 meses) <button type="button" class="btn sec sm" id="co-hist-gen" style="margin-left:8px">↻ Generar</button></label><textarea id="co-hist" rows="5" placeholder="Se llena al elegir el ID de la llamada">'+esc(x.historial||'')+'</textarea></div>'+
+      '<div class="campo ancho"><label>Estilo de manejo que ha funcionado con este estudiante (puedes elegir varios)</label>'+ops(CO_ESTILOS, x.estilo, 'co-est')+'</div>'+
+
+      '<div class="co-sec">Motivo del coaching</div>'+
+      '<div class="campo ancho"><label>¿Qué se quiere corregir específicamente?</label><textarea id="co-corr" rows="3">'+esc(x.corregir||'')+'</textarea></div>'+
+      '<div class="campo ancho"><label>Protocolo(s) afectado(s)</label>'+ops(CO_PROTOCOLOS, x.protocolos, 'co-pro')+'</div>'+
+
+      '<div class="co-sec">Detalles del evento a evaluar</div>'+
+      '<div class="campo ancho"><label>¿Qué ocurrió? <span class="sub">(viene de «Puntos principales que requieren corrección»; puedes agregar más)</span></label><textarea id="co-ocu" rows="5">'+esc(x.ocurrio||'')+'</textarea></div>'+
+      '<div class="campo"><label>¿Dónde ocurrió?</label><input type="text" id="co-don" value="'+esc(x.donde||'')+'"></div>'+
+      '<div class="campo"><label>¿Cuándo ocurrió?</label><input type="date" id="co-cua" value="'+esc(x.cuando||'')+'"></div>'+
+      '<div class="campo"><label>¿Tenemos grabación o evidencia?</label>'+radios('co-evi', ['Sí','No'], x.evidencia)+'</div>'+
+      '<div class="campo ancho"><label>Específicos de la situación</label><textarea id="co-esp" rows="3">'+esc(x.especificos||'')+'</textarea></div>'+
+
+      '<div class="co-sec">Lo que se necesita de Calidad / Training</div>'+
+      '<div class="campo ancho"><label>Acción solicitada a Calidad o al Encargado del Training</label><textarea id="co-acc" rows="3">'+esc(x.accion||'')+'</textarea></div>'+
+      '<div class="campo ancho"><label>¿Qué se espera como resultado del coaching?</label><textarea id="co-res" rows="3">'+esc(x.resultado||'')+'</textarea></div>'+
+      '<div class="campo"><label>¿Se requiere observación adicional o reentrenamiento?</label>'+radios('co-ree', ['Sí','No'], x.reentreno)+'</div>'+
+      '<div class="campo" id="co-quien-box"'+(x.reentreno==='Sí'?'':' hidden')+'><label>¿Con quién?</label>'+usu('co-quien', x.conQuien)+'</div>'+
+
+      '<div class="co-sec">Seguimiento del Encargado del Training</div>'+
+      '<div class="campo"><label>Nombre del Encargado de Aplicación</label>'+usu('co-enc', x.encargado)+'</div>'+
+      '<div class="campo"><label>Fecha de seguimiento agendada</label>'+radios('co-seg', ['No aplica','Sí aplica'], segModo)+
+        '<input type="date" id="co-seg-f" value="'+esc(segFecha)+'"'+(segModo==='Sí aplica'?'':' hidden')+' style="margin-top:6px"></div>'+
+
+      '<div class="co-sec">Observaciones post-aplicación</div>'+
+      '<div class="campo"><label>¿Se cumplió el objetivo del coaching?</label>'+radios('co-cum', ['Sí','Parcialmente','No'], x.cumplio)+'</div>'+
+      '<div class="campo ancho"><label>Observaciones post-aplicación</label><textarea id="co-obs" rows="3">'+esc(x.obsPost||'')+'</textarea></div>'+
+    '</div>'+
+    (x.editado ? '<p class="sub">Última edición: '+esc(x.editado)+'</p>' : ''),
+    '<button class="btn sec" onclick="cerrarModal()">Cancelar</button><button class="btn" id="co-ok">'+(nuevo?'Guardar corrección':'Guardar cambios')+'</button>');
+
+  // "Otro" con texto libre
+  ['co-est','co-pro'].forEach(n => {
+    const cb = document.querySelector('input[name="'+n+'"][value="__otro"]');
+    cb.onchange = () => { $('#'+n+'-otro').hidden = !cb.checked; if (cb.checked) $('#'+n+'-otro').focus(); };
+  });
+  document.querySelectorAll('input[name="co-ree"]').forEach(r => r.onchange = () => { $('#co-quien-box').hidden = r.value !== 'Sí' || !r.checked; });
+  document.querySelectorAll('input[name="co-seg"]').forEach(r => r.onchange = () => { $('#co-seg-f').hidden = r.value !== 'Sí aplica' || !r.checked; });
+
+  // Al elegir el ID: CMC, ¿qué ocurrió? e historial
+  let autoOcu = !x.ocurrio, autoHist = !x.historial;
+  $('#co-ocu').oninput = () => { autoOcu = false; };
+  $('#co-hist').oninput = () => { autoHist = false; };
+  const llSel = () => c.llamadas.find(ll => ll.id.toUpperCase() === $('#co-ll').value.trim().toUpperCase());
+  const cargarHist = async (forzar) => {
+    const ll = llSel();
+    const cmc = ll ? ll.cmc : $('#co-cmc-n').value;
+    if (!cmc || (!forzar && !autoHist)) return;
+    $('#co-hist').placeholder = 'Generando…';
+    try { const h = await api('getHistorialCMC', cmc); if (forzar || autoHist) { $('#co-hist').value = h.texto; autoHist = true; } }
+    catch(e){ errModal(e.message); }
+    $('#co-hist').placeholder = '';
+  };
+  const alElegir = () => {
+    const ll = llSel();
+    $('#co-ll-info').textContent = ll ? fmt(ll.fecha) + ' · ' + ll.cmc + (ll.grupo ? ' · ' + ll.grupo : '') : ($('#co-ll').value.trim() ? 'No encuentro ese ID en Registro de Llamadas.' : '');
+    if (!ll) return;
+    $('#co-cmc-n').value = ll.cmc;
+    if (autoOcu) $('#co-ocu').value = ll.mejora.split('\n').filter(l => !/^\s*registro anterior\b/i.test(l)).join('\n').trim();
+    cargarHist(false);
+  };
+  $('#co-ll').oninput = alElegir; $('#co-ll').onchange = alElegir;
+  $('#co-hist-gen').onclick = () => cargarHist(true);
+  if (nuevo && x.llamada) alElegir(); else if (!nuevo) { const ll = llSel(); $('#co-ll-info').textContent = ll ? fmt(ll.fecha) + ' · ' + ll.cmc : ''; }
+
+  const multi = n => { const v = [...document.querySelectorAll('input[name="'+n+'"]:checked')].map(i => i.value).filter(v => v !== '__otro');
+    const o = document.querySelector('input[name="'+n+'"][value="__otro"]').checked ? $('#'+n+'-otro').value.trim() : ''; if (o) v.push('Otro: ' + o); return v; };
+  const radio = n => (document.querySelector('input[name="'+n+'"]:checked') || {}).value || '';
+  $('#co-ok').onclick = async () => {
+    const ll = llSel();
+    if (!ll) return errModal('Elige un ID de llamada válido de la lista.');
+    if (!$('#co-fc').value) return errModal('Elige la fecha del coaching.');
+    if (document.querySelector('input[name="co-est"][value="__otro"]').checked && !$('#co-est-otro').value.trim()) return errModal('Escribe cuál es el otro estilo de manejo.');
+    if (document.querySelector('input[name="co-pro"][value="__otro"]').checked && !$('#co-pro-otro').value.trim()) return errModal('Escribe cuál es el otro protocolo.');
+    if (radio('co-ree') === 'Sí' && !$('#co-quien').value) return errModal('Elige con quién será la observación adicional o el reentrenamiento.');
+    const segM = radio('co-seg');
+    if (segM === 'Sí aplica' && !$('#co-seg-f').value) return errModal('Elige la fecha de seguimiento.');
+    const d = { id: x.id || '', llamada: ll.id, fCoaching: $('#co-fc').value, fEvento: $('#co-fe').value, historial: $('#co-hist').value.trim(),
+      estilo: multi('co-est'), corregir: $('#co-corr').value.trim(), protocolos: multi('co-pro'),
+      ocurrio: $('#co-ocu').value.trim(), donde: $('#co-don').value.trim(), cuando: $('#co-cua').value, evidencia: radio('co-evi'),
+      especificos: $('#co-esp').value.trim(), accion: $('#co-acc').value.trim(), resultado: $('#co-res').value.trim(),
+      reentreno: radio('co-ree'), conQuien: radio('co-ree') === 'Sí' ? $('#co-quien').value : '',
+      encargado: $('#co-enc').value, seguimiento: segM === 'Sí aplica' ? $('#co-seg-f').value : segM, cumplio: radio('co-cum'), obsPost: $('#co-obs').value.trim() };
+    const b = $('#co-ok'); b.disabled = true; b.textContent = 'Guardando…';
+    try {
+      const r = await api('guardarCorreccion', d, nuevo ? null : x.f);
+      cerrarModal(); toast(nuevo ? 'Corrección ' + r.id + ' guardada' : 'Cambios guardados');
+      if (S.tab === 'correccion') vistaCorreccion(true);
+    } catch(e){ errModal(e.message); b.disabled = false; b.textContent = nuevo ? 'Guardar corrección' : 'Guardar cambios'; }
+  };
 }
 
 /* ======================== Consultores de la sucursal (admin) ======================== */
